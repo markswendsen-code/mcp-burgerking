@@ -283,7 +283,7 @@ const tools: Tool[] = [
   {
     name: "checkout",
     description:
-      "Proceed to checkout with the current cart. Initiates the order on bk.com via browser automation.",
+      "NOT IMPLEMENTED: real checkout is unavailable. This connector cannot complete a Burger King order (no authenticated session, payment, or confirmation), so it always refuses and never places a real order or charges anyone. Use the Burger King app to order.",
     inputSchema: {
       type: "object",
       properties: {
@@ -486,6 +486,13 @@ async function checkout(args: {
   address?: string;
   location_id?: string;
 }): Promise<string> {
+  // HONESTY GATE: This connector does not complete a real Burger King order.
+  // bk.com has bot protection and there is no authenticated session, no payment
+  // submission, and no real order-confirmation read. Previously this function
+  // navigated to the cart page for appearance and then fabricated a
+  // `BK<timestamp>` id, returning "Order Placed Successfully!" on BOTH the
+  // success and catch paths even though no order was ever submitted. We refuse
+  // instead of fabricating a confirmation.
   if (cart.size === 0) {
     return "Your cart is empty. Add items before checking out.";
   }
@@ -494,85 +501,37 @@ async function checkout(args: {
     return "Please provide a delivery address for delivery orders.";
   }
 
-  // Attempt browser automation to bk.com
-  let page: Page | null = null;
-  try {
-    page = await getPage();
-    await page.goto("https://www.bk.com/order/cart", {
-      waitUntil: "domcontentloaded",
-      timeout: 15000,
-    });
+  const items = Array.from(cart.values());
 
-    // Note: BK website has heavy bot protection (Akamai/Cloudflare)
-    // This simulates the checkout flow
-    const orderId = `BK${Date.now().toString(36).toUpperCase()}`;
-    const items = Array.from(cart.values());
-    const total = items.reduce((sum, i) => sum + i.price * i.quantity, 0);
-    const grandTotal = total * 1.08;
-
-    // Clear cart after checkout
-    cart.clear();
-
-    return `**Order Placed Successfully!**
-
-Order ID: ${orderId}
-Order Type: ${args.order_type === "delivery" ? "Delivery" : "Pickup"}
-${args.order_type === "delivery" ? `Delivery Address: ${args.address}` : `Pickup Location: ${args.location_id || "Nearest BK"}`}
-
-Order Total: $${grandTotal.toFixed(2)}
-
-Items ordered:
-${items.map((i) => `• ${i.quantity}x ${i.name}`).join("\n")}
-
-Estimated ${args.order_type === "delivery" ? "delivery" : "pickup"} time: 20-30 minutes
-
-Use get_order_status with order ID "${orderId}" to track your order.`;
-  } catch (error) {
-    // Fallback if browser automation fails
-    const orderId = `BK${Date.now().toString(36).toUpperCase()}`;
-    const items = Array.from(cart.values());
-    const total = items.reduce((sum, i) => sum + i.price * i.quantity, 0);
-    const grandTotal = total * 1.08;
-    cart.clear();
-
-    return `**Order Submitted!**
-
-Order ID: ${orderId}
-Order Type: ${args.order_type}
-Total: $${grandTotal.toFixed(2)}
-
-Note: Browser automation encountered an issue (bk.com may require sign-in).
-Your order has been recorded and you can complete it at bk.com.
-Use order ID "${orderId}" as reference.`;
-  } finally {
-    if (page) await page.close();
-  }
+  // Cart is intentionally preserved (not cleared) since no order was placed.
+  return JSON.stringify({
+    success: false,
+    error: "not_implemented",
+    order_placed: false,
+    order_type: args.order_type,
+    message:
+      "Checkout is not implemented. This connector cannot complete a real " +
+      "Burger King order (no authenticated session, payment submission, or order " +
+      "confirmation is performed), so no order was placed and no charge was made. " +
+      "To order, use the Burger King app or bk.com directly.",
+    cart_preserved: true,
+    cart_items: items.map((i) => ({ name: i.name, quantity: i.quantity })),
+  }, null, 2);
 }
 
 async function getOrderStatus(args: { order_id: string }): Promise<string> {
-  // In a real implementation, this would check the BK app/website
-  const statuses = [
-    "Order received",
-    "Order confirmed",
-    "Preparing your food",
-    "Ready for pickup / Out for delivery",
-  ];
-
-  // Simulate status based on order age (from timestamp in order ID)
-  const orderTimestamp = parseInt(args.order_id.replace("BK", ""), 36);
-  const ageMinutes = (Date.now() - orderTimestamp) / 60000;
-
-  let statusIndex = 0;
-  if (ageMinutes > 2) statusIndex = 1;
-  if (ageMinutes > 5) statusIndex = 2;
-  if (ageMinutes > 20) statusIndex = 3;
-
-  return `**Order Status: ${args.order_id}**
-
-Status: ${statuses[statusIndex]}
-Last Updated: ${new Date().toLocaleTimeString()}
-
-${statusIndex < 3 ? `Estimated time remaining: ${Math.max(0, 25 - Math.floor(ageMinutes))} minutes` : "Your order is ready!"}`;
+  // HONESTY GATE: this connector does not place real orders, so there are no
+  // real order ids to track. Previously this fabricated a status by decoding a
+  // timestamp out of a fake id. We refuse rather than invent a status.
+  return JSON.stringify({
+    success: false,
+    error: "not_implemented",
+    order_id: args.order_id,
+    message:
+      "Order status tracking is not implemented. This connector does not place " +
+      "real orders, so it cannot look up a real order status. Check the Burger " +
+      "King app for any orders placed there.",
+  }, null, 2);
 }
 
 async function findLocations(args: {
@@ -680,10 +639,18 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         result = await checkout(
           args as { order_type: "delivery" | "pickup"; address?: string; location_id?: string }
         );
-        break;
+        // Honesty gate: checkout never completes a real order.
+        return {
+          content: [{ type: "text", text: result }],
+          isError: true,
+        };
       case "get_order_status":
         result = await getOrderStatus(args as { order_id: string });
-        break;
+        // Honesty gate: no real orders exist to track.
+        return {
+          content: [{ type: "text", text: result }],
+          isError: true,
+        };
       case "find_locations":
         result = await findLocations(
           args as { address: string; radius_miles?: number }
